@@ -1,0 +1,590 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>班级出勤情况实时查看</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+    <style type="text/tailwindcss">
+        @layer utilities {
+            .status-present { background-color: #d1fae5; color: #065f46; }
+            .status-late { background-color: #fff3cd; color: #856404; }
+            .status-absent { background-color: #f8d7da; color: #721c24; }
+            .status-leave { background-color: #d1e7dd; color: #0f5132; }
+            .table-hover-row:hover { background-color: #f8fafc; }
+            .filter-active { background-color: #2563eb; color: white !important; }
+            .blur-bg { backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
+        }
+    </style>
+</head>
+<body class="bg-gray-50 min-h-screen">
+    <!-- 权限验证弹窗 -->
+    <div id="auth-modal" class="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
+        <div class="bg-white rounded-lg shadow-xl w-full max-w-md p-6 blur-bg">
+            <h2 class="text-xl font-bold text-gray-800 mb-4 text-center">权限验证</h2>
+            <p class="text-gray-600 mb-4 text-center">
+                访客模式仅可查看，输入管理员密码可获得修改权限
+            </p>
+            <div class="mb-4">
+                <input type="password" id="admin-password" placeholder="请输入管理员密码" 
+                       class="w-full border border-gray-300 rounded-lg px-4 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500">
+            </div>
+            <div class="flex gap-3">
+                <button id="auth-admin" class="flex-1 bg-blue-600 text-white rounded-lg px-4 py-2 hover:bg-blue-700 transition-colors">
+                    <i class="fas fa-key mr-2"></i>管理员登录
+                </button>
+                <button id="auth-guest" class="flex-1 bg-gray-200 text-gray-700 rounded-lg px-4 py-2 hover:bg-gray-300 transition-colors">
+                    <i class="fas fa-eye mr-2"></i>仅查看
+                </button>
+            </div>
+            <p id="auth-error" class="text-red-500 text-sm mt-3 text-center hidden">密码错误，请重试！</p>
+        </div>
+    </div>
+
+    <div class="container mx-auto px-4 py-8 max-w-5xl">
+        <!-- 权限状态提示 -->
+        <div id="permission-tip" class="mb-4 py-2 px-4 rounded-lg text-center font-medium hidden">
+            <span id="tip-text"></span>
+            <button id="switch-permission" class="ml-3 text-sm underline hover:text-blue-600">切换权限</button>
+        </div>
+
+        <!-- 标题区域 -->
+        <header class="mb-8 text-center">
+            <h1 class="text-3xl font-bold text-gray-800 mb-2">班级学生出勤情况</h1>
+            <p class="text-gray-600">实时更新，数据本地保存，刷新不丢失</p>
+        </header>
+
+        <!-- 统计卡片 -->
+        <div class="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
+            <div class="bg-white rounded-lg shadow p-4 text-center">
+                <div class="text-lg font-semibold text-gray-700">出勤</div>
+                <div id="present-count" class="text-2xl font-bold text-green-600">0</div>
+            </div>
+            <div class="bg-white rounded-lg shadow p-4 text-center">
+                <div class="text-lg font-semibold text-gray-700">迟到</div>
+                <div id="late-count" class="text-2xl font-bold text-amber-600">0</div>
+            </div>
+            <div class="bg-white rounded-lg shadow p-4 text-center">
+                <div class="text-lg font-semibold text-gray-700">缺勤</div>
+                <div id="absent-count" class="text-2xl font-bold text-red-600">0</div>
+            </div>
+            <div class="bg-white rounded-lg shadow p-4 text-center">
+                <div class="text-lg font-semibold text-gray-700">请假</div>
+                <div id="leave-count" class="text-2xl font-bold text-blue-600">0</div>
+            </div>
+        </div>
+
+        <!-- 筛选按钮组 -->
+        <div class="bg-white rounded-lg shadow p-4 mb-6">
+            <h2 class="text-lg font-semibold text-gray-800 mb-3">快速筛选</h2>
+            <div class="flex flex-wrap gap-2">
+                <button id="filter-all" class="filter-active px-4 py-2 rounded-lg bg-blue-600 text-white hover:bg-blue-700 transition-colors">
+                    <i class="fas fa-list mr-1"></i> 全部人员
+                </button>
+                <button id="filter-present" class="px-4 py-2 rounded-lg bg-gray-200 text-gray-700 hover:bg-gray-300 transition-colors">
+                    <i class="fas fa-check mr-1"></i> 出勤人员
+                </button>
+                <button id="filter-late" class="px-4 py-2 rounded-lg bg-gray-200 text-gray-700 hover:bg-gray-300 transition-colors">
+                    <i class="fas fa-clock mr-1"></i> 迟到人员
+                </button>
+                <button id="filter-absent" class="px-4 py-2 rounded-lg bg-gray-200 text-gray-700 hover:bg-gray-300 transition-colors">
+                    <i class="fas fa-times mr-1"></i> 缺勤人员
+                </button>
+                <button id="filter-leave" class="px-4 py-2 rounded-lg bg-gray-200 text-gray-700 hover:bg-gray-300 transition-colors">
+                    <i class="fas fa-user-slash mr-1"></i> 请假人员
+                </button>
+                <span id="filter-tip" class="ml-4 text-gray-500 text-sm hidden">当前筛选：全部人员</span>
+            </div>
+        </div>
+
+        <!-- 批量导入区域（仅管理员可见） -->
+        <div id="import-section" class="bg-white rounded-lg shadow p-6 mb-6 hidden">
+            <h2 class="text-xl font-semibold text-gray-800 mb-4">批量导入学生</h2>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+                <!-- Excel导入 -->
+                <div>
+                    <h3 class="text-lg font-medium text-gray-700 mb-3">Excel花名册导入</h3>
+                    <div class="border-2 border-dashed border-gray-300 rounded-lg p-4 text-center hover:border-blue-500 transition-colors">
+                        <input type="file" id="excel-file" accept=".xlsx,.xls" class="hidden" />
+                        <label for="excel-file" class="cursor-pointer">
+                            <i class="fas fa-file-excel text-3xl text-green-600 mb-2"></i>
+                            <p class="text-gray-700 mb-1">点击上传Excel文件</p>
+                            <p class="text-sm text-gray-500">支持.xlsx/.xls格式，需包含学号、姓名列</p>
+                        </label>
+                    </div>
+                    <p class="text-xs text-gray-500 mt-2">Excel格式说明：第一列学号，第二列姓名，无需表头</p>
+                </div>
+
+                <!-- 文本导入 -->
+                <div>
+                    <h3 class="text-lg font-medium text-gray-700 mb-3">文本批量导入</h3>
+                    <textarea id="text-import" placeholder="请粘贴学生信息，每行一个学生，格式为：学号 姓名（空格或制表符分隔）
+例如：
+2024001 张三
+2024002 李四" class="w-full h-32 border border-gray-300 rounded-lg px-4 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500 mb-2"></textarea>
+                    <button id="import-text" class="bg-green-600 text-white rounded-lg px-6 py-2 hover:bg-green-700 transition-colors">
+                        <i class="fas fa-upload mr-2"></i>导入文本
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <!-- 单个添加学生表单（仅管理员可见） -->
+        <div id="add-student-section" class="bg-white rounded-lg shadow p-6 mb-6 hidden">
+            <h2 class="text-xl font-semibold text-gray-800 mb-4">添加单个学生</h2>
+            <div class="flex flex-col md:flex-row gap-4">
+                <input type="text" id="student-id" placeholder="学号" class="border border-gray-300 rounded-lg px-4 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500">
+                <input type="text" id="student-name" placeholder="姓名" class="border border-gray-300 rounded-lg px-4 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500">
+                <button id="add-student" class="bg-blue-600 text-white rounded-lg px-6 py-2 hover:bg-blue-700 transition-colors">
+                    <i class="fas fa-plus mr-2"></i>添加
+                </button>
+                <button id="clear-all" class="bg-red-600 text-white rounded-lg px-6 py-2 hover:bg-red-700 transition-colors">
+                    <i class="fas fa-trash mr-2"></i>清空
+                </button>
+            </div>
+        </div>
+
+        <!-- 出勤列表 -->
+        <div class="bg-white rounded-lg shadow overflow-hidden">
+            <div class="overflow-x-auto">
+                <table class="w-full">
+                    <thead class="bg-gray-100">
+                        <tr>
+                            <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">学号</th>
+                            <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">姓名</th>
+                            <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">出勤状态</th>
+                            <th id="operation-th" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider hidden">操作</th>
+                        </tr>
+                    </thead>
+                    <tbody id="attendance-table-body" class="divide-y divide-gray-200">
+                        <tr class="text-center">
+                            <td colspan="4" class="px-6 py-8 text-gray-500">暂无学生数据，请添加学生</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // ========== 核心配置 ==========
+        // 【重要】修改这里的管理员密码为你自己的密码
+        const ADMIN_PASSWORD = "123456"; // 建议改成复杂密码，比如：ClassAttend2026!
+        // =============================
+
+        // 初始化学生数据
+        let students = JSON.parse(localStorage.getItem('classAttendance')) || [];
+        // 当前筛选状态
+        let currentFilter = 'all';
+        // 权限状态：false=访客（仅查看），true=管理员（可操作）
+        let isAdmin = false;
+
+        // DOM元素
+        const authModal = document.getElementById('auth-modal');
+        const adminPasswordInput = document.getElementById('admin-password');
+        const authAdminBtn = document.getElementById('auth-admin');
+        const authGuestBtn = document.getElementById('auth-guest');
+        const authError = document.getElementById('auth-error');
+        const permissionTip = document.getElementById('permission-tip');
+        const tipText = document.getElementById('tip-text');
+        const switchPermissionBtn = document.getElementById('switch-permission');
+        const importSection = document.getElementById('import-section');
+        const addStudentSection = document.getElementById('add-student-section');
+        const operationTh = document.getElementById('operation-th');
+        const addStudentBtn = document.getElementById('add-student');
+        const clearAllBtn = document.getElementById('clear-all');
+        const studentIdInput = document.getElementById('student-id');
+        const studentNameInput = document.getElementById('student-name');
+        const tableBody = document.getElementById('attendance-table-body');
+        const presentCountEl = document.getElementById('present-count');
+        const lateCountEl = document.getElementById('late-count');
+        const absentCountEl = document.getElementById('absent-count');
+        const leaveCountEl = document.getElementById('leave-count');
+        const filterAllBtn = document.getElementById('filter-all');
+        const filterPresentBtn = document.getElementById('filter-present');
+        const filterLateBtn = document.getElementById('filter-late');
+        const filterAbsentBtn = document.getElementById('filter-absent');
+        const filterLeaveBtn = document.getElementById('filter-leave');
+        const filterTip = document.getElementById('filter-tip');
+        const excelFileInput = document.getElementById('excel-file');
+        const textImportArea = document.getElementById('text-import');
+        const importTextBtn = document.getElementById('import-text');
+
+        // 绑定权限验证事件
+        authAdminBtn.addEventListener('click', verifyAdmin);
+        authGuestBtn.addEventListener('click', enterGuestMode);
+        switchPermissionBtn.addEventListener('click', showAuthModal);
+
+        // 初始化页面（先显示权限弹窗）
+        initAuth();
+
+        // ========== 权限控制核心逻辑 ==========
+        // 初始化权限
+        function initAuth() {
+            // 检查会话存储中的管理员状态（关闭浏览器后失效）
+            const sessionAdmin = sessionStorage.getItem('isAttendanceAdmin');
+            if (sessionAdmin === 'true') {
+                // 恢复管理员状态
+                enterAdminMode();
+            } else {
+                // 显示权限弹窗
+                authModal.classList.remove('hidden');
+            }
+        }
+
+        // 验证管理员密码
+        function verifyAdmin() {
+            const inputPwd = adminPasswordInput.value.trim();
+            if (inputPwd === ADMIN_PASSWORD) {
+                enterAdminMode();
+            } else {
+                authError.classList.remove('hidden');
+                adminPasswordInput.value = '';
+                // 3秒后隐藏错误提示
+                setTimeout(() => authError.classList.add('hidden'), 3000);
+            }
+        }
+
+        // 进入管理员模式
+        function enterAdminMode() {
+            isAdmin = true;
+            // 保存到会话存储（关闭浏览器后失效）
+            sessionStorage.setItem('isAttendanceAdmin', 'true');
+            // 隐藏弹窗，显示权限提示
+            authModal.classList.add('hidden');
+            permissionTip.classList.remove('hidden');
+            tipText.textContent = '当前身份：管理员（拥有全部操作权限）';
+            permissionTip.classList.add('bg-green-50', 'text-green-700');
+            
+            // 显示所有操作区域
+            importSection.classList.remove('hidden');
+            addStudentSection.classList.remove('hidden');
+            operationTh.classList.remove('hidden');
+            
+            // 绑定所有操作事件
+            bindAdminEvents();
+            // 初始化页面
+            initPage();
+        }
+
+        // 进入访客模式
+        function enterGuestMode() {
+            isAdmin = false;
+            // 清除会话存储中的管理员状态
+            sessionStorage.removeItem('isAttendanceAdmin');
+            // 隐藏弹窗，显示权限提示
+            authModal.classList.add('hidden');
+            permissionTip.classList.remove('hidden');
+            tipText.textContent = '当前身份：访客（仅可查看，无法修改）';
+            permissionTip.classList.add('bg-gray-50', 'text-gray-700');
+            
+            // 隐藏所有操作区域
+            importSection.classList.add('hidden');
+            addStudentSection.classList.add('hidden');
+            operationTh.classList.add('hidden');
+            
+            // 初始化页面（仅显示）
+            initPage();
+        }
+
+        // 重新显示权限弹窗（切换权限）
+        function showAuthModal() {
+            authModal.classList.remove('hidden');
+            adminPasswordInput.value = '';
+            authError.classList.add('hidden');
+        }
+
+        // 绑定管理员操作事件
+        function bindAdminEvents() {
+            // 基础操作事件
+            addStudentBtn.addEventListener('click', addStudent);
+            clearAllBtn.addEventListener('click', clearAllStudents);
+            excelFileInput.addEventListener('change', handleExcelImport);
+            importTextBtn.addEventListener('click', handleTextImport);
+            // 筛选按钮事件
+            filterAllBtn.addEventListener('click', () => setFilter('all'));
+            filterPresentBtn.addEventListener('click', () => setFilter('present'));
+            filterLateBtn.addEventListener('click', () => setFilter('late'));
+            filterAbsentBtn.addEventListener('click', () => setFilter('absent'));
+            filterLeaveBtn.addEventListener('click', () => setFilter('leave'));
+        }
+
+        // ========== 原有功能逻辑（适配权限） ==========
+        function initPage() {
+            renderStudentTable();
+            updateAttendanceStats();
+            updateFilterButtons();
+        }
+
+        function setFilter(filterType) {
+            currentFilter = filterType;
+            const filterNames = {
+                all: '全部人员',
+                present: '出勤人员',
+                late: '迟到人员',
+                absent: '缺勤人员',
+                leave: '请假人员'
+            };
+            filterTip.textContent = `当前筛选：${filterNames[filterType]}`;
+            filterTip.classList.remove('hidden');
+            updateFilterButtons();
+            renderStudentTable();
+        }
+
+        function updateFilterButtons() {
+            const allButtons = [filterAllBtn, filterPresentBtn, filterLateBtn, filterAbsentBtn, filterLeaveBtn];
+            allButtons.forEach(btn => {
+                btn.classList.remove('filter-active', 'bg-blue-600', 'text-white');
+                btn.classList.add('bg-gray-200', 'text-gray-700');
+            });
+
+            switch(currentFilter) {
+                case 'all': filterAllBtn.classList.add('filter-active', 'bg-blue-600', 'text-white'); break;
+                case 'present': filterPresentBtn.classList.add('filter-active', 'bg-blue-600', 'text-white'); break;
+                case 'late': filterLateBtn.classList.add('filter-active', 'bg-blue-600', 'text-white'); break;
+                case 'absent': filterAbsentBtn.classList.add('filter-active', 'bg-blue-600', 'text-white'); break;
+                case 'leave': filterLeaveBtn.classList.add('filter-active', 'bg-blue-600', 'text-white'); break;
+            }
+        }
+
+        function addStudent() {
+            const id = studentIdInput.value.trim();
+            const name = studentNameInput.value.trim();
+
+            if (!id) {
+                alert('请输入学号！');
+                return;
+            }
+            if (!name) {
+                alert('请输入姓名！');
+                return;
+            }
+            const isDuplicate = students.some(student => student.id === id);
+            if (isDuplicate) {
+                alert('该学号已存在，请输入新的学号！');
+                return;
+            }
+
+            const newStudent = { id, name, status: 'present' };
+            students.push(newStudent);
+            saveToLocalStorage();
+            initPage();
+            studentIdInput.value = '';
+            studentNameInput.value = '';
+            studentIdInput.focus();
+        }
+
+        function handleExcelImport(e) {
+            const file = e.target.files[0];
+            if (!file) return;
+
+            const reader = new FileReader();
+            reader.onload = function(e) {
+                try {
+                    const data = new Uint8Array(e.target.result);
+                    const workbook = XLSX.read(data, { type: 'array' });
+                    const firstSheetName = workbook.SheetNames[0];
+                    const worksheet = workbook.Sheets[firstSheetName];
+                    const jsonData = XLSX.utils.sheet_to_json(worksheet, { header: ['id', 'name'], raw: true });
+                    
+                    const validStudents = jsonData.filter(item => {
+                        return item.id && item.name && (typeof item.id === 'string' || typeof item.id === 'number');
+                    });
+
+                    if (validStudents.length === 0) {
+                        alert('Excel文件中未找到有效学生数据，请检查格式！');
+                        return;
+                    }
+
+                    let addedCount = 0;
+                    let duplicateCount = 0;
+                    validStudents.forEach(item => {
+                        const id = String(item.id).trim();
+                        const name = String(item.name).trim();
+                        
+                        if (!students.some(s => s.id === id)) {
+                            students.push({ id, name, status: 'present' });
+                            addedCount++;
+                        } else {
+                            duplicateCount++;
+                        }
+                    });
+
+                    saveToLocalStorage();
+                    initPage();
+                    excelFileInput.value = '';
+                    
+                    alert(`导入完成！
+新增学生：${addedCount} 人
+重复学号跳过：${duplicateCount} 人`);
+                } catch (error) {
+                    console.error('Excel解析失败：', error);
+                    alert('Excel文件解析失败，请检查文件格式是否正确！');
+                    excelFileInput.value = '';
+                }
+            };
+            reader.readAsArrayBuffer(file);
+        }
+
+        function handleTextImport() {
+            const text = textImportArea.value.trim();
+            if (!text) {
+                alert('请粘贴学生信息文本！');
+                return;
+            }
+
+            const lines = text.split('\n');
+            let addedCount = 0;
+            let duplicateCount = 0;
+            let invalidCount = 0;
+
+            lines.forEach(line => {
+                const trimmedLine = line.trim();
+                if (!trimmedLine) return;
+
+                const parts = trimmedLine.split(/\s+/);
+                if (parts.length < 2) {
+                    invalidCount++;
+                    return;
+                }
+
+                const id = parts[0].trim();
+                const name = parts.slice(1).join(' ').trim();
+
+                if (!id || !name) {
+                    invalidCount++;
+                    return;
+                }
+
+                if (!students.some(s => s.id === id)) {
+                    students.push({ id, name, status: 'present' });
+                    addedCount++;
+                } else {
+                    duplicateCount++;
+                }
+            });
+
+            saveToLocalStorage();
+            initPage();
+            textImportArea.value = '';
+            
+            alert(`文本导入完成！
+新增学生：${addedCount} 人
+重复学号跳过：${duplicateCount} 人
+无效格式跳过：${invalidCount} 行`);
+        }
+
+        // 渲染表格（适配权限）
+        function renderStudentTable() {
+            tableBody.innerHTML = '';
+
+            // 筛选数据
+            let filteredStudents = [...students];
+            if (currentFilter !== 'all') {
+                filteredStudents = students.filter(s => s.status === currentFilter);
+            }
+
+            // 无数据提示
+            if (filteredStudents.length === 0) {
+                const emptyText = currentFilter === 'all' 
+                    ? (isAdmin ? '暂无学生数据，请添加学生' : '暂无学生数据')
+                    : `暂无${getFilterName(currentFilter)}数据`;
+                tableBody.innerHTML = `
+                    <tr class="text-center">
+                        <td colspan="4" class="px-6 py-8 text-gray-500">${emptyText}</td>
+                    </tr>
+                `;
+                return;
+            }
+
+            // 生成表格行
+            filteredStudents.forEach((student, index) => {
+                const originalIndex = students.findIndex(s => s.id === student.id);
+                const statusText = {
+                    present: '出勤',
+                    late: '迟到',
+                    absent: '缺勤',
+                    leave: '请假'
+                };
+
+                const tr = document.createElement('tr');
+                tr.className = 'table-hover-row';
+                
+                // 状态单元格：管理员可点击修改，访客不可点击
+                const statusCell = isAdmin 
+                    ? `<div class="status-${student.status} rounded-full px-3 py-1 inline-block cursor-pointer" onclick="changeStatus(${originalIndex})">${statusText[student.status]}</div>`
+                    : `<div class="status-${student.status} rounded-full px-3 py-1 inline-block">${statusText[student.status]}</div>`;
+                
+                // 操作单元格：仅管理员显示删除按钮
+                const operationCell = isAdmin 
+                    ? `<button class="text-red-600 hover:text-red-800" onclick="deleteStudent(${originalIndex})"><i class="fas fa-times"></i> 删除</button>`
+                    : '';
+
+                tr.innerHTML = `
+                    <td class="px-6 py-4 whitespace-nowrap">${student.id}</td>
+                    <td class="px-6 py-4 whitespace-nowrap">${student.name}</td>
+                    <td class="px-6 py-4">${statusCell}</td>
+                    <td class="px-6 py-4">${operationCell}</td>
+                `;
+                tableBody.appendChild(tr);
+            });
+        }
+
+        function getFilterName(filterType) {
+            const names = {
+                present: '出勤人员',
+                late: '迟到人员',
+                absent: '缺勤人员',
+                leave: '请假人员'
+            };
+            return names[filterType] || '';
+        }
+
+        function changeStatus(index) {
+            if (!isAdmin) return; // 访客禁止修改
+            const statuses = ['present', 'late', 'absent', 'leave'];
+            const currentIndex = statuses.indexOf(students[index].status);
+            const nextIndex = (currentIndex + 1) % statuses.length;
+            students[index].status = statuses[nextIndex];
+            saveToLocalStorage();
+            initPage();
+        }
+
+        function deleteStudent(index) {
+            if (!isAdmin) return; // 访客禁止删除
+            if (confirm('确定要删除该学生吗？')) {
+                students.splice(index, 1);
+                saveToLocalStorage();
+                initPage();
+            }
+        }
+
+        function clearAllStudents() {
+            if (!isAdmin) return; // 访客禁止清空
+            if (confirm('确定要清空所有学生数据吗？此操作不可恢复！')) {
+                students = [];
+                saveToLocalStorage();
+                initPage();
+            }
+        }
+
+        function updateAttendanceStats() {
+            const presentCount = students.filter(s => s.status === 'present').length;
+            const lateCount = students.filter(s => s.status === 'late').length;
+            const absentCount = students.filter(s => s.status === 'absent').length;
+            const leaveCount = students.filter(s => s.status === 'leave').length;
+
+            presentCountEl.textContent = presentCount;
+            lateCountEl.textContent = lateCount;
+            absentCountEl.textContent = absentCount;
+            leaveCountEl.textContent = leaveCount;
+        }
+
+        function saveToLocalStorage() {
+            localStorage.setItem('classAttendance', JSON.stringify(students));
+        }
+    </script>
+</body>
+</html>
